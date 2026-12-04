@@ -444,6 +444,16 @@ async function runFastCycle() {
     approvedFailCount++;
     await maybeAlertPollingFailure(approvedFailCount, err.message, 'approved', lastApprovedAlert, (ts) => { lastApprovedAlert = ts; });
   }
+
+  // Mismo ritmo que las fotos. El ciclo lento sigue, porque de noche este timer se alarga.
+  try {
+    await pollPaidJobs();
+    paidFailCount = 0;
+  } catch (err) {
+    logger.error(`[Polling] Error en ciclo paid (rápido): ${err.message}`);
+    paidFailCount++;
+    await maybeAlertPollingFailure(paidFailCount, err.message, 'paid', lastPaidAlert, (ts) => { lastPaidAlert = ts; });
+  }
 }
 
 async function runSlowCycle() {
@@ -497,8 +507,8 @@ async function maybeAlertPollingFailure(failCount, lastError, cycleType, lastAle
 
 /**
  * Inicia el polling híbrido de jobs.
- * Timer rápido (POLLING_INTERVAL_MS): detecta jobs approved para descarga de imágenes.
- * Timer lento (SLOW_POLLING_INTERVAL_MS): paid (move), stale (auto-heal), planos.
+ * Timer rápido (POLLING_INTERVAL_MS): descarga de imágenes y traslado a TERMINADOS.
+ * Timer lento (SLOW_POLLING_INTERVAL_MS): traslado de respaldo, stale (auto-heal), planos.
  * Ejecuta ambos ciclos inmediatamente al arrancar y luego repite cada uno en su intervalo.
  */
 function startPolling() {
