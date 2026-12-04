@@ -108,7 +108,21 @@ async function pollApprovedJobs() {
 }
 
 /**
- * Consulta Supabase por jobs pagados y descargados que aún tienen carpeta en 1ACTIVOS.
+ * Un trabajo se mueve a TERMINADOS si ya está descargado y, o bien sigue el camino
+ * antiguo `paid` (casi no ocurre), o bien está `approved` con cierre técnico
+ * (`odoo_closed_at`). Valorar el trabajo no dispara el traslado.
+ *
+ * @param {{ status?: string, odoo_closed_at?: string|null }} job
+ * @returns {boolean}
+ */
+function isFolderMoveCandidate(job) {
+  if (job.status === 'paid') return true;
+  return job.status === 'approved' && job.odoo_closed_at !== null && job.odoo_closed_at !== undefined;
+}
+
+/**
+ * Consulta Supabase por trabajos descargados cuya carpeta sigue en 1ACTIVOS
+ * y que ya tienen cierre técnico (approved + odoo_closed_at) o status paid.
  * Los encola en BullMQ como 'job.paid' para mover a TERMINADOS.
  *
  * Hace un solo readdir de 1ACTIVOS por ciclo para verificar qué carpetas siguen activas.
@@ -141,8 +155,8 @@ async function pollPaidJobs() {
   const { data: jobs, error } = await withTimeout(
     supabase
       .from('jobs')
-      .select('id, title, downloaded_at')
-      .eq('status', 'paid')
+      .select('id, title, status, downloaded_at, odoo_closed_at')
+      .or('status.eq.paid,and(status.eq.approved,odoo_closed_at.not.is.null)')
       .not('downloaded_at', 'is', null)
       .order('downloaded_at', { ascending: false })
       .limit(config.BACKFILL_MAX_JOBS)
@@ -158,6 +172,11 @@ async function pollPaidJobs() {
   let skipped = 0;
 
   for (const job of jobs) {
+    if (!isFolderMoveCandidate(job)) {
+      skipped++;
+      continue;
+    }
+
     const match = (job.title || '').trim().match(/^(P\d+)/i);
     if (!match) {
       skipped++;
@@ -181,7 +200,7 @@ async function pollPaidJobs() {
     }
   }
 
-  logger.info(`[Polling] Jobs paid: ${jobs.length} encontrados, ${enqueued} encolados para move, ${skipped} ya movidos/duplicados`);
+  logger.info(`[Polling] Carpetas a TERMINADOS: ${jobs.length} encontrados, ${enqueued} encolados para move, ${skipped} ya movidos/duplicados`);
   return { found: jobs.length, enqueued, skipped };
 }
 

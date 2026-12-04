@@ -187,19 +187,41 @@ describe('polling module', () => {
   });
 
   describe('pollPaidJobs', () => {
+    const FOLDER_MOVE_FILTER = 'status.eq.paid,and(status.eq.approved,odoo_closed_at.not.is.null)';
+
+    function mockFolderMoveQuery(rows) {
+      const mockLimit = vi.fn().mockResolvedValue({ data: rows, error: null });
+      const mockOrder = vi.fn().mockReturnValue({ limit: mockLimit });
+      const mockNot = vi.fn().mockReturnValue({ order: mockOrder });
+      const mockOr = vi.fn().mockReturnValue({ not: mockNot });
+      const mockSelect = vi.fn().mockReturnValue({ or: mockOr });
+      mockFrom.mockReturnValue({ select: mockSelect });
+      return mockOr;
+    }
+
     it('debería encolar jobs paid cuya carpeta está en 1ACTIVOS', async () => {
       fs.mkdirSync(path.join(activosDir, 'P260251 - Obra A'), { recursive: true });
 
-      const jobs = [
-        { id: 'job-1', title: 'P260251 - Obra A', downloaded_at: '2026-06-15T10:00:00Z' },
-      ];
-      const mockLimit = vi.fn().mockResolvedValue({ data: jobs, error: null });
-      const mockOrder = vi.fn().mockReturnValue({ limit: mockLimit });
-      const mockNot = vi.fn().mockReturnValue({ order: mockOrder });
-      const mockEqStatus = vi.fn().mockReturnValue({ not: mockNot });
-      const mockSelect = vi.fn().mockReturnValue({ eq: mockEqStatus });
-      mockFrom.mockReturnValue({ select: mockSelect });
+      const mockOr = mockFolderMoveQuery([
+        { id: 'job-1', title: 'P260251 - Obra A', status: 'paid', downloaded_at: '2026-06-15T10:00:00Z', odoo_closed_at: null },
+      ]);
 
+      mockEnqueue.mockResolvedValue(undefined);
+
+      const result = await pollPaidJobs();
+
+      expect(mockOr).toHaveBeenCalledWith(FOLDER_MOVE_FILTER);
+      expect(result.found).toBe(1);
+      expect(result.enqueued).toBe(1);
+      expect(mockEnqueue).toHaveBeenCalledWith('job-1', 'P260251 - Obra A', 'job.paid');
+    });
+
+    it('debería encolar un approved con cierre técnico aunque no esté paid', async () => {
+      fs.mkdirSync(path.join(activosDir, 'P260251 - Obra A'), { recursive: true });
+
+      mockFolderMoveQuery([
+        { id: 'job-1', title: 'P260251 - Obra A', status: 'approved', downloaded_at: '2026-06-15T10:00:00Z', odoo_closed_at: '2026-12-04T05:10:00Z' },
+      ]);
       mockEnqueue.mockResolvedValue(undefined);
 
       const result = await pollPaidJobs();
@@ -209,18 +231,27 @@ describe('polling module', () => {
       expect(mockEnqueue).toHaveBeenCalledWith('job-1', 'P260251 - Obra A', 'job.paid');
     });
 
+    it('no debería encolar un approved sin fecha de cierre técnico', async () => {
+      fs.mkdirSync(path.join(activosDir, 'P260251 - Obra A'), { recursive: true });
+
+      mockFolderMoveQuery([
+        { id: 'job-1', title: 'P260251 - Obra A', status: 'approved', downloaded_at: '2026-06-15T10:00:00Z', odoo_closed_at: null },
+      ]);
+
+      const result = await pollPaidJobs();
+
+      expect(result.found).toBe(1);
+      expect(result.enqueued).toBe(0);
+      expect(result.skipped).toBe(1);
+      expect(mockEnqueue).not.toHaveBeenCalled();
+    });
+
     it('debería skip jobs paid cuya carpeta ya no está en 1ACTIVOS', async () => {
       fs.mkdirSync(path.join(activosDir, 'P999999 - Otra'), { recursive: true });
 
-      const jobs = [
-        { id: 'job-1', title: 'P260251 - Obra A', downloaded_at: '2026-06-15T10:00:00Z' },
-      ];
-      const mockLimit = vi.fn().mockResolvedValue({ data: jobs, error: null });
-      const mockOrder = vi.fn().mockReturnValue({ limit: mockLimit });
-      const mockNot = vi.fn().mockReturnValue({ order: mockOrder });
-      const mockEqStatus = vi.fn().mockReturnValue({ not: mockNot });
-      const mockSelect = vi.fn().mockReturnValue({ eq: mockEqStatus });
-      mockFrom.mockReturnValue({ select: mockSelect });
+      mockFolderMoveQuery([
+        { id: 'job-1', title: 'P260251 - Obra A', status: 'paid', downloaded_at: '2026-06-15T10:00:00Z', odoo_closed_at: null },
+      ]);
 
       const result = await pollPaidJobs();
 
@@ -240,13 +271,8 @@ describe('polling module', () => {
       expect(mockFrom).not.toHaveBeenCalled();
     });
 
-    it('debería devolver ceros si no hay jobs paid', async () => {
-      const mockLimit = vi.fn().mockResolvedValue({ data: [], error: null });
-      const mockOrder = vi.fn().mockReturnValue({ limit: mockLimit });
-      const mockNot = vi.fn().mockReturnValue({ order: mockOrder });
-      const mockEqStatus = vi.fn().mockReturnValue({ not: mockNot });
-      const mockSelect = vi.fn().mockReturnValue({ eq: mockEqStatus });
-      mockFrom.mockReturnValue({ select: mockSelect });
+    it('debería devolver ceros si no hay jobs para mover', async () => {
+      mockFolderMoveQuery([]);
 
       const result = await pollPaidJobs();
 
@@ -257,15 +283,9 @@ describe('polling module', () => {
     it('debería skip jobs con título sin código P válido', async () => {
       fs.mkdirSync(path.join(activosDir, 'P260251 - Obra'), { recursive: true });
 
-      const jobs = [
-        { id: 'job-1', title: 'Sin Codigo', downloaded_at: '2026-06-15T10:00:00Z' },
-      ];
-      const mockLimit = vi.fn().mockResolvedValue({ data: jobs, error: null });
-      const mockOrder = vi.fn().mockReturnValue({ limit: mockLimit });
-      const mockNot = vi.fn().mockReturnValue({ order: mockOrder });
-      const mockEqStatus = vi.fn().mockReturnValue({ not: mockNot });
-      const mockSelect = vi.fn().mockReturnValue({ eq: mockEqStatus });
-      mockFrom.mockReturnValue({ select: mockSelect });
+      mockFolderMoveQuery([
+        { id: 'job-1', title: 'Sin Codigo', status: 'approved', downloaded_at: '2026-06-15T10:00:00Z', odoo_closed_at: '2026-12-04T05:10:00Z' },
+      ]);
 
       const result = await pollPaidJobs();
 
